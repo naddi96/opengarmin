@@ -120,6 +120,8 @@ class SyncCoordinator(
     private var capabilitiesReceived = false
     private var listRequested = false
     private var listRequestQueued = false
+    /** Counts directory reads, to tell whether one already followed a cut. */
+    private var directoryReads = 0
     private var listReceived = false
     private var listPagePending = false
     private var listPageCount = 0
@@ -700,9 +702,12 @@ class SyncCoordinator(
                 log("GDI: cut wellness status=$status")
                 if (status == 0) {
                     // Give the watch time to finalize the wellness file, then
-                    // ask for the directory again.
+                    // ask for the directory again. Pulling the cut file can
+                    // finish sooner and read it first; restarting then would
+                    // discard that answer and end on an "empty" directory.
+                    val readsAtCut = directoryReads
                     postIfCurrent(2_500) {
-                        if (!done && wellnessQueue.isEmpty()) {
+                        if (!done && wellnessQueue.isEmpty() && directoryReads == readsAtCut) {
                             listRequested = false
                             listReceived = false
                             requestList()
@@ -735,6 +740,7 @@ class SyncCoordinator(
             return
         }
         listRequested = true
+        directoryReads++
         listItems.clear()
         listCursor = 0
         listPageCount = 0
@@ -1538,8 +1544,11 @@ class SyncCoordinator(
         } else {
             activityTotal = activityDone
             reportActivityProgress()
-            done = true
-            if (wellnessQueue.isNotEmpty()) pullNextWellness()
+            // The last activity is in. Close the sync now, or after the
+            // remaining wellness files: nothing else would report completion.
+            requestedPull = false
+            activitiesUpToDate = true
+            maybeFinish()
         }
     }
 
