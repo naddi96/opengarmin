@@ -1,6 +1,7 @@
 package dev.opengarmin.app.data
 
 import dev.opengarmin.protocol.Fit
+import dev.opengarmin.protocol.Gfdi
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -149,7 +150,12 @@ object WellnessParser {
                     val timestamp = messageTimestamp(message, referenceTimestamp)
                     val date = messageDate(message, referenceTimestamp, zone)
                     monitoringByDate.getOrPut(date) { ArrayList() }.add(message)
-                    monitoringAtByDate[date] = maxOf(monitoringAtByDate[date] ?: 0L, timestamp)
+                    // Heart-rate messages carry no counters. Letting them
+                    // advance the snapshot time would make a file without
+                    // totals overwrite the day's real steps with zero.
+                    if (carriesTotals(message)) {
+                        monitoringAtByDate[date] = maxOf(monitoringAtByDate[date] ?: 0L, timestamp)
+                    }
                     int(message, "heart_rate")?.takeIf { it in 1..250 }?.let {
                         addSample(samplesByDate, date, timestamp, "hr", it.toDouble())
                     }
@@ -294,6 +300,13 @@ object WellnessParser {
         return monitoringTotals
     }
 
+    /** True when a monitoring message carries at least one daily counter. */
+    private fun carriesTotals(message: Fit.Message): Boolean =
+        stepsFor(message, int(message, "activity_type") ?: 0) != null ||
+            double(message, "distance") != null ||
+            (int(message, "active_calories") ?: int(message, "calories")) != null ||
+            double(message, "active_time") != null
+
     private fun buildDailyDrafts(
         raw: RawWellness,
         monitoringTotals: Map<String, MonitoringTotals>,
@@ -334,7 +347,7 @@ object WellnessParser {
 
             WellnessDayDraft(
                 date = date,
-                hasMonitoring = totals != null,
+                hasMonitoring = date in raw.monitoringAtByDate,
                 steps = totals?.steps ?: 0,
                 distanceMeters = totals?.distance ?: 0.0,
                 activeCalories = totals?.activeCalories ?: 0,
@@ -619,12 +632,17 @@ object WellnessParser {
     private fun dateOfWallClock(timestamp: Long): String =
         Instant.ofEpochSecond(timestamp).atZone(ZoneOffset.UTC).toLocalDate().toString()
 
+    /**
+     * `timestamp_16` is the low half of a Garmin-epoch time, while [reference]
+     * is already Unix, so the merge has to happen on the Garmin clock.
+     */
     private fun resolveTimestamp16(reference: Long, raw: Int): Long {
         val mask = 0xFFFFL
-        var value = (reference and mask.inv()) or (raw.toLong() and mask)
-        if (value < reference - 0x8000L) value += 0x10000L
-        else if (value > reference + 0x8000L) value -= 0x10000L
-        return value
+        val garminReference = reference - Gfdi.GARMIN_EPOCH_UNIX
+        var value = (garminReference and mask.inv()) or (raw.toLong() and mask)
+        if (value < garminReference - 0x8000L) value += 0x10000L
+        else if (value > garminReference + 0x8000L) value -= 0x10000L
+        return value + Gfdi.GARMIN_EPOCH_UNIX
     }
 
     private fun stageOf(value: Int?): Stage? = when (value) {
