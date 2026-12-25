@@ -1,6 +1,7 @@
 package dev.opengarmin.app.data
 
 import dev.opengarmin.protocol.Fit
+import dev.opengarmin.protocol.Gfdi
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -324,9 +325,8 @@ class WellnessParserTest {
                     listOf(
                         field(5, "activity_type", 0),
                         field(9, "cycles_16", 200),
-                        // FIT timestamp_16 matches the low 16 bits of the
-                        // watch's Unix-based monitoring time.
-                        field(26, "timestamp_16", (tenAm.toInt() and 0xFFFF)),
+                        field(26, "timestamp_16", timestamp16(tenAm)),
+                        field(27, "heart_rate", 61),
                     ),
                 ),
                 message(
@@ -341,6 +341,7 @@ class WellnessParserTest {
         val day = drafts.single()
         assertEquals("2026-10-18", day.date)
         assertEquals(200, day.steps)
+        assertEquals(tenAm, day.samples.single { it.kind == "hr" }.timestamp)
     }
 
     @Test
@@ -380,6 +381,55 @@ class WellnessParserTest {
         assertEquals(epoch(2026, 10, 17, 23, 20), day.sleepStart)
         assertEquals(epoch(2026, 10, 18, 6, 54), day.sleepEnd)
     }
+
+    @Test
+    fun `keeps early morning heart rate on its own day`() {
+        val midnight = epoch(2026, 10, 18, 0, 0)
+        val threeAm = epoch(2026, 10, 18, 3, 0)
+        val day = WellnessParser.parse(
+            listOf(
+                monitoring(midnight, cycles16 = 100, distance = 0.0, activeSeconds = 0.0, calories = 0),
+                heartRate(threeAm, 52),
+            ),
+            zone,
+        ).single()
+
+        assertEquals("2026-10-18", day.date)
+        assertEquals(threeAm, day.samples.single().timestamp)
+    }
+
+    @Test
+    fun `heart rate without counters is not a monitoring snapshot`() {
+        val eight = epoch(2026, 10, 18, 8, 0)
+        val hrOnly = WellnessParser.parse(
+            listOf(message("monitoring", eight), heartRate(eight + 60, 70)),
+            zone,
+        ).single()
+        assertEquals(false, hrOnly.hasMonitoring)
+        assertEquals(0L, hrOnly.monitoringAt)
+
+        val withTotals = WellnessParser.parse(
+            listOf(
+                monitoring(eight, cycles16 = 100, distance = 0.0, activeSeconds = 0.0, calories = 0),
+                heartRate(eight + 60, 70),
+            ),
+            zone,
+        ).single()
+        assertEquals(true, withTotals.hasMonitoring)
+        assertEquals(eight, withTotals.monitoringAt)
+    }
+
+    /** A monitoring heart-rate message as the watch writes it. */
+    private fun heartRate(timestamp: Long, bpm: Int) = Fit.Message(
+        0,
+        "monitoring",
+        null,
+        listOf(field(26, "timestamp_16", timestamp16(timestamp)), field(27, "heart_rate", bpm)),
+    )
+
+    /** Low 16 bits of the Garmin-epoch time, per the FIT profile. */
+    private fun timestamp16(unixSeconds: Long): Int =
+        ((unixSeconds - Gfdi.GARMIN_EPOCH_UNIX) and 0xFFFF).toInt()
 
     private fun monitoring(
         timestamp: Long,
