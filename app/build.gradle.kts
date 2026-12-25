@@ -81,6 +81,25 @@ android {
     }
 }
 
+// Robolectric normally downloads its Android runtime while the tests run, which
+// fails the build on a network hiccup. Resolve it through Gradle instead. The
+// version must match the SDK the tests request and the Robolectric version.
+val robolectricRuntime: Configuration by configurations.creating { isTransitive = false }
+
+val copyRobolectricRuntime by tasks.registering(Sync::class) {
+    from(robolectricRuntime)
+    into(layout.buildDirectory.dir("robolectric-runtime"))
+}
+
+tasks.withType<Test>().configureEach {
+    dependsOn(copyRobolectricRuntime)
+    systemProperty("robolectric.offline", "true")
+    systemProperty(
+        "robolectric.dependency.dir",
+        layout.buildDirectory.dir("robolectric-runtime").get().asFile.path,
+    )
+}
+
 dependencies {
     implementation(project(":protocol"))
 
@@ -113,6 +132,7 @@ dependencies {
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     testImplementation("org.xerial:sqlite-jdbc:3.46.1.3")
     testImplementation("org.robolectric:robolectric:4.12.2")
+    robolectricRuntime("org.robolectric:android-all-instrumented:14-robolectric-10818077-i6")
 
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
