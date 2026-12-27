@@ -2,6 +2,8 @@ package dev.opengarmin.app.coach
 
 import dev.opengarmin.app.data.ActivityRepository
 import dev.opengarmin.app.data.WellnessMetrics
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -170,6 +172,11 @@ class RepositoryHealthDataSource(
 
     override suspend fun workout(scope: ToolScope, id: Long): WorkoutDetail? {
         if (!scopeAllowed(scope)) return null
+        // Parsing every raw record of a long workout is too heavy for the caller's (main) thread.
+        return withContext(Dispatchers.Default) { loadWorkout(id) }
+    }
+
+    private suspend fun loadWorkout(id: Long): WorkoutDetail? {
         val activity = repository.activity(id) ?: return null
         val records = repository.records(id).map {
             RecordPoint(

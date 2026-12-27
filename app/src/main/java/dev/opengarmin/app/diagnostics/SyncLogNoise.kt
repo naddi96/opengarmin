@@ -13,7 +13,7 @@ internal object SyncLogNoise {
         // Parsed watch request: GFDI type=5036 seq=… len=2 0000
         Regex("^GFDI type=5036 "),
         // Raw phone response to that request: [handle][00][size=12][type=RESPONSE+seq]
-        Regex("^TX\\(0\\) [0-9a-f]{2}00020c0104"),
+        Regex("^TX\\((?:0|true)\\) [0-9a-f]{2}00020c0104"),
         // Raw watch request: [handle][00][size=8][type=5036+seq]
         Regex("^RX [0-9a-f]{2}0002080324"),
     )

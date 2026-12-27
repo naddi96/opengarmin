@@ -124,6 +124,27 @@ class HealthToolsTest {
     }
 
     @Test
+    fun `list activities finds half marathons by distance`() = runBlocking {
+        val races = listOf(
+            workout(3, "2026-10-12", sport = 1, avgHr = 165)
+                .copy(distanceMeters = 21_120.0, durationSeconds = 6_336.0),
+            workout(4, "2026-10-11", sport = 1, avgHr = 140),
+        )
+        val result = ToolRegistry(FakeSource(days, races)) { today }.execute(
+            "list_activities",
+            """{"from":"2026-10-01","type":"Run","min_distance_km":20.5,"max_distance_km":22.5}""",
+            ToolScope(),
+        )
+        val json = JSONObject(result.json)
+        assertEquals(1, json.getInt("totalMatching"))
+        assertFalse(json.getBoolean("hasMore"))
+        val race = json.getJSONArray("activities").getJSONObject(0)
+        assertEquals(3, race.getInt("id"))
+        assertEquals(6_336, race.getInt("durationSec"))
+        assertEquals("5:00", race.getString("pacePerKm"))
+    }
+
+    @Test
     fun `activity zones use supplied or configured max heart rate`() = runBlocking {
         val withoutZones = registry.execute("get_activity", """{"id":1}""", ToolScope())
         assertFalse(JSONObject(withoutZones.json).getBoolean("zonesAvailable"))

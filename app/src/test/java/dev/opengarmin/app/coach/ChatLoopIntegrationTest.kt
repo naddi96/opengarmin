@@ -97,6 +97,62 @@ class ChatLoopIntegrationTest {
         assertTrue(second.has("tools"))
     }
 
+    private fun enqueueDelta(delta: String) {
+        server.enqueue(
+            MockResponse()
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody("data: {\"choices\":[{\"delta\":$delta}]}\n\ndata: [DONE]\n\n"),
+        )
+    }
+
+    private val dateToolCall =
+        """{"tool_calls":[{"index":0,"id":"c","function":{"name":"get_current_datetime","arguments":"{}"}}]}"""
+
+    private fun runLoop(maxRounds: Int, maxToolCalls: Int = 12): ChatLoop.Result = runBlocking {
+        ChatLoop(
+            tools = ToolRegistry(FakeSource(today)) { today },
+            systemPrompt = "test prompt",
+            maxHeartRate = null,
+            maxRounds = maxRounds,
+            maxToolCalls = maxToolCalls,
+        ).run(
+            client = client(),
+            model = ModelConfig("m", "mock-model"),
+            history = listOf(LlmMessage("user", "Compare my last half with October's")),
+            scope = ToolScope(),
+        )
+    }
+
+    @Test
+    fun `answers when the round budget runs out`() {
+        repeat(2) { enqueueDelta(dateToolCall) }
+        enqueueDelta("""{"content":"Final answer."}""")
+
+        assertEquals("Final answer.", runLoop(maxRounds = 3).text)
+
+        val requests = List(3) { JSONObject(server.takeRequest().body.readUtf8()) }
+        assertEquals(listOf("auto", "auto", "none"), requests.map { it.getString("tool_choice") })
+    }
+
+    @Test
+    fun `answers when the tool call budget runs out`() {
+        enqueueDelta(dateToolCall)
+        enqueueDelta("""{"content":"Final answer."}""")
+
+        assertEquals("Final answer.", runLoop(maxRounds = 8, maxToolCalls = 1).text)
+    }
+
+    @Test
+    fun `drops tools when the provider ignores tool choice none`() {
+        repeat(2) { enqueueDelta(dateToolCall) }
+        enqueueDelta("""{"content":"Final answer."}""")
+
+        assertEquals("Final answer.", runLoop(maxRounds = 2).text)
+
+        val requests = List(3) { JSONObject(server.takeRequest().body.readUtf8()) }
+        assertFalse(requests.last().has("tools"))
+    }
+
     @Test
     fun `falls back to a snapshot when tools are rejected`() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(400).setBody("tools unsupported"))

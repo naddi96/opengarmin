@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import dev.opengarmin.app.data.ActivityEntity
 import dev.opengarmin.app.data.ActivityRepository
+import dev.opengarmin.app.data.UnreadableFitException
 import dev.opengarmin.app.data.WellnessFileTypes
 import dev.opengarmin.app.diagnostics.Diagnostics
 import dev.opengarmin.app.util.formatDate
@@ -32,6 +33,8 @@ class ActivityImporter(
     private val scope: CoroutineScope,
     private val ui: SyncUiState,
 ) {
+    private val pendingImports = PendingImports(scope)
+
     @Volatile
     private var knownWellnessUids: Set<String> = emptySet()
 
@@ -53,15 +56,11 @@ class ActivityImporter(
     /** Invoked after a new activity is stored, for automatic background analysis. */
     var onActivityImported: ((ActivityEntity) -> Unit)? = null
 
-    fun setKnownWellnessUids(uids: Set<String>) {
-        knownWellnessUids = uids
-    }
-
     fun isKnownWellnessUid(uid: String): Boolean =
         uid.isNotEmpty() && uid in knownWellnessUids
 
     suspend fun reloadKnownWellnessUids() {
-        knownWellnessUids = runCatching { repository.importedWellnessFileIds() }
+        knownWellnessUids = runCatching { repository.skippableWellnessFileIds() }
             .getOrDefault(emptySet())
     }
 
@@ -75,20 +74,23 @@ class ActivityImporter(
             .getOrDefault(emptySet())
     }
 
+    /** Runs [action] once every file handed over by the watch sync is stored. */
+    fun whenImportsFinish(action: () -> Unit) = pendingImports.whenIdle(action)
+
     fun clearImportedLabel() {
         ui.lastImportedLabel = null
     }
 
     fun importFit(file: File, itemUid: String, onResult: ((Boolean) -> Unit)? = null) {
         ui.phase = SyncPhase.Importing
-        scope.launch {
+        val job = scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching { repository.importFit(file.name, file.readBytes(), itemUid) }
             }
             ui.phase = if (ui.activityProgress != null) SyncPhase.Syncing else SyncPhase.UpToDate
             result.onSuccess { entity ->
                 if (entity == null) {
-                    ui.log("FIT has no session or was already imported")
+                    ui.log("FIT activity was already imported")
                 } else {
                     if (itemUid.isNotEmpty()) knownActivityUids = knownActivityUids + itemUid
                     ui.importedThisSync++
@@ -120,6 +122,7 @@ class ActivityImporter(
                 onImportProgress?.invoke()
             }
         }
+        pendingImports.track(job)
     }
 
     fun importFitFromUri(uri: Uri) {
@@ -174,7 +177,7 @@ class ActivityImporter(
                 if (entity == null) {
                     stored?.delete()
                     if (itemUid.isNotEmpty()) knownActivityUids = knownActivityUids + itemUid
-                    ui.log("FIT import: no session found or activity already exists")
+                    ui.log("FIT import: activity already exists")
                     FitImportResult.AlreadyImported
                 } else {
                     if (itemUid.isNotEmpty()) knownActivityUids = knownActivityUids + itemUid
@@ -215,14 +218,10 @@ class ActivityImporter(
         itemUid: String,
         onResult: ((Boolean) -> Unit)? = null,
     ) {
-        scope.launch {
+        val job = scope.launch {
             val immutable = WellnessFileTypes.isImmutable(type)
             val result = withContext(Dispatchers.IO) {
-                val days = runCatching { repository.importWellness(file.readBytes()) }
-                if (days.isSuccess && immutable) {
-                    runCatching { repository.markWellnessFileImported(itemUid, type) }
-                }
-                days
+                runCatching { repository.importWatchWellness(file.readBytes(), type, itemUid) }
             }
             result.onSuccess { days ->
                 if (days.isEmpty()) {
@@ -241,17 +240,20 @@ class ActivityImporter(
                 }
                 onResult?.invoke(true)
             }.onFailure { e ->
-                Diagnostics.record(
-                    area = Diagnostics.AREA_IMPORT,
-                    code = "WELLNESS_IMPORT_FAILED",
-                    message = e.message ?: "Wellness import failed",
-                    throwable = e,
-                    context = mapOf("type" to type, "itemUid" to itemUid),
-                )
+                if (e !is UnreadableFitException || WellnessFileTypes.isHealth(type)) {
+                    Diagnostics.record(
+                        area = Diagnostics.AREA_IMPORT,
+                        code = "WELLNESS_IMPORT_FAILED",
+                        message = e.message ?: "Wellness import failed",
+                        throwable = e,
+                        context = mapOf("type" to type, "itemUid" to itemUid),
+                    )
+                }
                 ui.log("WELLNESS import failed: ${e.message}")
                 onResult?.invoke(false)
             }
         }
+        pendingImports.track(job)
     }
 
     private fun importedLabel(entity: ActivityEntity): String = buildString {

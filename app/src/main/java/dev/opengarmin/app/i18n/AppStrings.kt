@@ -341,6 +341,8 @@ object AppStrings {
         "Watch sync and activity import progress" to "Avanzamento sincronizzazione orologio e importazione attività",
         "Syncing watch" to "Sincronizzazione dell'orologio",
         "Sync complete" to "Sincronizzazione completata",
+        "File check complete" to "Controllo dei file completato",
+        "The file list is in the device log." to "L'elenco dei file è nel registro del dispositivo.",
         "Waiting for the watch…" to "In attesa dell'orologio…",
         "%s of %s" to "%s di %s",
         "Activity %s of %s · %s" to "Attività %s di %s · %s",

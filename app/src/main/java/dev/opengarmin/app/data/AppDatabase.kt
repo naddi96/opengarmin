@@ -293,6 +293,7 @@ data class ImportedActivityFileEntity(
  * Activity files that were downloaded successfully but could not be imported
  * (for example a watch entry that is not a valid FIT file). Recording the
  * failures stops every sync from retrying the same broken item forever.
+ * Unreadable wellness files share the table under a `wellness:` key prefix.
  * [attempts] counts imports across syncs; at [ActivityRepository.ACTIVITY_FAILURE_LIMIT]
  * the item is quarantined and skipped until the app data is cleared.
  */
@@ -888,6 +889,9 @@ abstract class AppDatabase : RoomDatabase() {
     }
 }
 
+/** The bytes are not a FIT file this app can read, or lack the data they must have. */
+class UnreadableFitException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
 class ActivityRepository(private val database: () -> AppDatabase) {
     private val dao: ActivityDao get() = database().activityDao()
     private val workoutDao: WorkoutDao get() = database().workoutDao()
@@ -946,12 +950,20 @@ class ActivityRepository(private val database: () -> AppDatabase) {
 
     suspend fun importedWellnessFileIds(): Set<String> = dao.importedWellnessFileIds().toHashSet()
 
+    /** Wellness files a sync must not download: imported, or unreadable too many times. */
+    suspend fun skippableWellnessFileIds(): Set<String> =
+        importedWellnessFileIds() + dao.quarantinedActivityItemUids(ACTIVITY_FAILURE_LIMIT)
+            .filter { it.startsWith(WELLNESS_FAILURE_PREFIX) }
+            .map { it.removePrefix(WELLNESS_FAILURE_PREFIX) }
+
     suspend fun activityItemUids(): Set<String> =
         (dao.activityItemUids() + dao.importedActivityFileIds()).toHashSet()
 
     /** UIDs that failed to import often enough to be skipped on later syncs. */
     suspend fun quarantinedActivityItemUids(): Set<String> =
-        dao.quarantinedActivityItemUids(ACTIVITY_FAILURE_LIMIT).toHashSet()
+        dao.quarantinedActivityItemUids(ACTIVITY_FAILURE_LIMIT)
+            .filterNot { it.startsWith(WELLNESS_FAILURE_PREFIX) }
+            .toHashSet()
 
     /** Counts one failed import for [itemUid]; the next sync retries until the limit. */
     suspend fun recordActivityImportFailure(itemUid: String, reason: String) {
@@ -970,6 +982,8 @@ class ActivityRepository(private val database: () -> AppDatabase) {
     companion object {
         /** After this many failed imports the item is skipped on later syncs. */
         const val ACTIVITY_FAILURE_LIMIT = 3
+
+        private const val WELLNESS_FAILURE_PREFIX = "wellness:"
     }
 
     suspend fun wellnessDaysBetween(start: String, end: String): List<WellnessDayEntity> =
@@ -1249,13 +1263,18 @@ class ActivityRepository(private val database: () -> AppDatabase) {
 
     /**
      * Parses a decoded FIT file and stores the activity plus its record
-     * samples. Returns null when the file has no session or was imported
-     * before (same start time, distance and sport).
+     * samples. Returns null when the activity was imported before (same start
+     * time, distance and sport).
+     *
+     * A file without a usable session throws: reporting it as already imported
+     * would let a legacy sync archive the watch's only copy.
      */
     suspend fun importFit(fileName: String, data: ByteArray, itemUid: String = ""): ActivityEntity? {
         val parsed = Fit.parse(data)
-        val session = parsed.session ?: return null
-        val startRaw = session.startTime ?: session.timestamp ?: return null
+        val session = parsed.session
+            ?: throw UnreadableFitException("The FIT file contains no activity session.")
+        val startRaw = session.startTime ?: session.timestamp
+            ?: throw UnreadableFitException("The FIT activity has no start time.")
         val startUnix = startRaw + Gfdi.GARMIN_EPOCH_UNIX
         val distance = session.distanceMeters
             ?: parsed.records.lastOrNull()?.distanceMeters
@@ -1345,14 +1364,39 @@ class ActivityRepository(private val database: () -> AppDatabase) {
      * respiration/Body Battery), sleep data, or HRV. Re-importing a file
      * updates the same day and merges samples by (kind, timestamp).
      *
-     * Returns the days that were created or updated.
+     * Returns the days that were created or updated: empty when the file is
+     * valid but holds no health samples. Throws [UnreadableFitException] when
+     * the bytes cannot be parsed.
      */
     suspend fun importWellness(data: ByteArray): List<WellnessDayEntity> {
-        val parsed = runCatching { Fit.parse(data) }.getOrNull() ?: return emptyList()
+        val parsed = runCatching { Fit.parse(data) }.getOrElse { e ->
+            throw UnreadableFitException("Could not read the wellness file: ${e.message}", e)
+        }
         val drafts = WellnessParser.parse(parsed.messages)
         if (drafts.isEmpty()) return emptyList()
 
         return drafts.map { draft -> importWellnessDay(draft) }
+    }
+
+    /**
+     * Imports a wellness file received from the watch and remembers the outcome.
+     * An unreadable file is not marked as imported, so later syncs retry it
+     * until [ACTIVITY_FAILURE_LIMIT].
+     */
+    suspend fun importWatchWellness(data: ByteArray, type: String, itemUid: String): List<WellnessDayEntity> {
+        val days = try {
+            importWellness(data)
+        } catch (e: UnreadableFitException) {
+            // The watch also sends items that are not health files; those are
+            // expected to be unreadable and need no bookkeeping.
+            if (itemUid.isNotEmpty() && WellnessFileTypes.isHealth(type)) {
+                recordActivityImportFailure(WELLNESS_FAILURE_PREFIX + itemUid, e.message.orEmpty())
+            }
+            throw e
+        }
+        if (WellnessFileTypes.isImmutable(type)) markWellnessFileImported(itemUid, type)
+        if (itemUid.isNotEmpty()) dao.clearFailedActivityFile(WELLNESS_FAILURE_PREFIX + itemUid)
+        return days
     }
 
     private suspend fun importWellnessDay(draft: WellnessDayDraft): WellnessDayEntity {

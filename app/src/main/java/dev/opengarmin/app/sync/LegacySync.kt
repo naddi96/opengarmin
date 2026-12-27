@@ -241,14 +241,7 @@ internal class LegacySync(
                 "LEGACY: full scan filter=${filterName(directoryFilter)} " +
                     "entries=${parsed.size} (read-only; nothing downloaded or archived)",
             )
-            parsed.forEach { entry ->
-                log(
-                    "LEGACY: entry index=${entry.fileIndex} type=${entry.typeName} " +
-                        "dataType=${entry.dataType} fileNumber=${entry.fileNumber} " +
-                        "flags=0x%02x size=${entry.size} timestamp=${entry.timestamp}"
-                            .format(entry.fileFlags),
-                )
-            }
+            parsed.forEach(::logEntry)
             finish()
             return
         }
@@ -276,6 +269,13 @@ internal class LegacySync(
         )
         reportProgress()
     }
+
+    private fun logEntry(entry: Entry) = log(
+        "LEGACY: entry index=${entry.fileIndex} type=${entry.typeName} " +
+            "dataType=${entry.dataType} fileNumber=${entry.fileNumber} " +
+            "flags=0x%02x size=${entry.size} timestamp=${entry.timestamp}"
+                .format(entry.fileFlags),
+    )
 
     // ---- Transfers ---------------------------------------------------------
 
@@ -576,7 +576,6 @@ internal class LegacySync(
         val fileFlags = payload[7].toInt() and 0xFF
         val size = u32(payload, 8)
         val timestamp = u32(payload, 12)
-        if (fileIndex == 0 || dataType != FIT_DATA_TYPE || size <= 0) return
         val entry = Entry(
             fileIndex = fileIndex,
             dataType = dataType,
@@ -587,6 +586,13 @@ internal class LegacySync(
             size = size,
             timestamp = timestamp,
         )
+        if (fullScan) {
+            // Queueing it would download and then archive the file.
+            logEntry(entry)
+            if (phase == Phase.IDLE || phase == Phase.DIRECTORY_REQUESTED) finishWhenQuiet()
+            return
+        }
+        if (fileIndex == 0 || dataType != FIT_DATA_TYPE || size <= 0) return
         if (!entry.isActivity && !entry.isWellness) return
         if (entry.isActivity && isActivityKnown(entry.uid)) return
         if (entry.isWellness && isWellnessKnown(entry.uid)) return
@@ -719,13 +725,17 @@ internal class LegacySync(
         )
     }
 
-    private fun armTimeout(ms: Long, what: String) {
+    private fun armTimeout(ms: Long, what: String) =
+        armTimeout(ms) { fail("The watch stopped responding while waiting for $what.") }
+
+    /** Ends an audit once a watch without a directory stops announcing files. */
+    private fun finishWhenQuiet() = armTimeout(2_000) { finish() }
+
+    private fun armTimeout(ms: Long, onTimeout: () -> Unit) {
         cancelTimeout()
         val expected = generation
         val runnable = Runnable {
-            if (expected == generation && !done) {
-                fail("The watch stopped responding while waiting for $what.")
-            }
+            if (expected == generation && !done) onTimeout()
         }
         timeout = runnable
         handler.postDelayed(runnable, ms)

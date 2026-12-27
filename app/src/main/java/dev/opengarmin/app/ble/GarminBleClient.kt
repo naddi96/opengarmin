@@ -9,6 +9,7 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
@@ -19,7 +20,6 @@ import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
 import java.text.Normalizer
-import java.util.ArrayDeque
 import dev.opengarmin.app.BuildConfig
 import dev.opengarmin.protocol.GarminSession
 import dev.opengarmin.protocol.Hex
@@ -46,11 +46,22 @@ class GarminBleClient(
     private var lastDevice: BluetoothDevice? = null
 
     private val handler = Handler(Looper.getMainLooper())
-    private val writeQueue = ArrayDeque<ByteArray>()
-    private var writeInFlight = false
-    private var writeGeneration = 0
+    private val writeQueue = GattWriteQueue(
+        isReady = { gatt != null && writeChar != null },
+        send = ::sendPacket,
+        postDelayed = { delayMs, action -> handler.postDelayed(action, delayMs) },
+        onStuck = {
+            val stuck = gatt
+            handler.post {
+                if (stuck != null && stuck === gatt) {
+                    onLog("Bluetooth kept rejecting writes; disconnecting")
+                    disconnect()
+                }
+            }
+        },
+    )
 
-    val session = GarminSession(clientId = 1L, sink = { bytes -> write(bytes) }, log = onLog).apply {
+    val session = GarminSession(clientId = 1L, sink = { bytes -> writeQueue.write(bytes) }, log = onLog).apply {
         // Match Garmin Connect's handshake identity: friendly name, then the
         // Android manufacturer and model, plus this app's version code.
         hostFriendlyName = Build.MODEL ?: "opengarmin"
@@ -130,10 +141,7 @@ class GarminBleClient(
         gatt?.close()
         gatt = null
         writeChar = null
-        synchronized(writeQueue) {
-            writeQueue.clear()
-            writeInFlight = false
-        }
+        writeQueue.clear()
         session.reset()
         lastDevice = device
         onStateChanged("connecting")
@@ -154,62 +162,35 @@ class GarminBleClient(
         gatt?.close()
         gatt = null
         writeChar = null
-        synchronized(writeQueue) {
-            writeQueue.clear()
-            writeInFlight = false
-        }
+        writeQueue.clear()
         session.reset()
         onStateChanged("disconnected")
     }
 
-    private fun write(bytes: ByteArray) {
-        synchronized(writeQueue) { writeQueue.addLast(bytes) }
-        drainWrites()
-    }
-
-    private fun drainWrites() {
-        val g = gatt ?: return
-        val c = writeChar ?: return
-        val next: ByteArray
-        synchronized(writeQueue) {
-            if (writeInFlight) return
-            next = writeQueue.pollFirst() ?: return
-            writeInFlight = true
-        }
+    /** Hands one packet to Android; true when the stack accepted it. */
+    private fun sendPacket(bytes: ByteArray): Boolean {
+        val g = gatt ?: return false
+        val c = writeChar ?: return false
         val writeType = if (c.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0) {
             BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
         } else {
             BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
         }
-        val rc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            g.writeCharacteristic(c, next, writeType)
-        } else {
-            @Suppress("DEPRECATION")
-            run {
-                c.value = next
-                c.writeType = writeType
-                g.writeCharacteristic(c)
-            }
+        // Android 13 returns a status code (0 = accepted), older versions a
+        // Boolean (true = accepted). Never compare the two as one value.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val status = g.writeCharacteristic(c, bytes, writeType)
+            onLog("TX($status) ${Hex.encode(bytes)}")
+            return status == BluetoothStatusCodes.SUCCESS
         }
-        onLog("TX($rc) ${Hex.encode(next)}")
-        if (rc != 0) {
-            // Controller busy: put it back and retry shortly.
-            synchronized(writeQueue) {
-                writeQueue.addFirst(next)
-                writeInFlight = false
-            }
-            handler.postDelayed({ drainWrites() }, 25)
-            return
+        @Suppress("DEPRECATION")
+        val accepted: Boolean = run {
+            c.value = bytes
+            c.writeType = writeType
+            g.writeCharacteristic(c)
         }
-        // Some stacks do not deliver onCharacteristicWrite for no-response
-        // writes, so pace the queue even without a callback.
-        val gen = ++writeGeneration
-        handler.postDelayed({
-            if (gen == writeGeneration) {
-                synchronized(writeQueue) { writeInFlight = false }
-                drainWrites()
-            }
-        }, 40)
+        onLog("TX($accepted) ${Hex.encode(bytes)}")
+        return accepted
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
@@ -319,10 +300,8 @@ class GarminBleClient(
 
         override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
             if (g !== gatt) return
-            writeGeneration++
-            synchronized(writeQueue) { writeInFlight = false }
             if (status != BluetoothGatt.GATT_SUCCESS) onLog("write failed status=$status")
-            drainWrites()
+            writeQueue.onWritten()
         }
 
         override fun onCharacteristicChanged(

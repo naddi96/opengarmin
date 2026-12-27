@@ -15,6 +15,7 @@ import dev.opengarmin.app.analysis.ActivityAnalysisScheduler
 import dev.opengarmin.app.ble.GarminBleClient
 import dev.opengarmin.app.data.ActivityRepository
 import dev.opengarmin.app.data.AppDatabase
+import dev.opengarmin.app.data.UnreadableFitException
 import dev.opengarmin.app.data.WellnessFileTypes
 import dev.opengarmin.app.diagnostics.Diagnostics
 import dev.opengarmin.app.llm.ProviderStore
@@ -384,7 +385,7 @@ class WatchSyncWorker(
             withContext(Dispatchers.IO) {
                 knownActivities.addAll(repository.activityItemUids())
                 knownActivities.addAll(repository.quarantinedActivityItemUids())
-                knownWellness.addAll(repository.importedWellnessFileIds())
+                knownWellness.addAll(repository.skippableWellnessFileIds())
             }
         }
 
@@ -530,17 +531,28 @@ class WatchSyncWorker(
         ) {
             pendingImports += importScope.launch {
                 runCatching {
-                    val days = repository.importWellness(decoded.readBytes())
-                    if (WellnessFileTypes.isImmutable(type)) {
-                        repository.markWellnessFileImported(itemUid, type)
-                        if (itemUid.isNotEmpty()) knownWellness.add(itemUid)
+                    val days = repository.importWatchWellness(decoded.readBytes(), type, itemUid)
+                    if (WellnessFileTypes.isImmutable(type) && itemUid.isNotEmpty()) {
+                        knownWellness.add(itemUid)
                     }
                     days.size
                 }.onSuccess { count ->
                     if (count > 0) importedWellnessDays.addAndGet(count)
                     onResult(true)
                 }.onFailure { error ->
-                    importError.compareAndSet(null, error.message ?: "Wellness import failed")
+                    // Failing the sync would retry it right away for a file that
+                    // stays unreadable; the repository counts the attempt instead.
+                    if (error !is UnreadableFitException) {
+                        importError.compareAndSet(null, error.message ?: "Wellness import failed")
+                    } else if (WellnessFileTypes.isHealth(type)) {
+                        Diagnostics.record(
+                            area = Diagnostics.AREA_IMPORT,
+                            code = "WELLNESS_IMPORT_FAILED",
+                            message = error.message ?: "Wellness import failed",
+                            throwable = error,
+                            context = mapOf("type" to type, "itemUid" to itemUid),
+                        )
+                    }
                     onResult(false)
                 }
             }

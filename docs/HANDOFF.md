@@ -349,6 +349,11 @@ pairing port (pairing needs the 6-digit code).
   `wellness_days.monitoringAt` (13→14) migrations live in `AppDatabase`.
   14→15 is data-only (`HeartRateTimestampRepair`): it moves stored heart-rate
   samples forward by 19,456 s, refiles them by day and recomputes aggregates.
+- A file that cannot be parsed, or an activity without a session, is an import
+  failure (`UnreadableFitException`), never "already imported": legacy watches
+  archive whatever imports successfully. Failures are counted in
+  `failed_activity_files` (wellness keys start with `wellness:`) and the file is
+  skipped after three.
 - Daily wellness comes from `CutWellnessFilesRequest` → `ItemAddedNotification`
   (FIT_TYPE_32). `cycles_16` is already steps (do not double it); field 3
   `cycles` needs `* 2` for walking/running, and cycling/swimming strokes are
