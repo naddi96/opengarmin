@@ -451,13 +451,23 @@ private class ListActivitiesTool(
 ) : BaseTool(dataSource, today) {
     override val definition = LlmToolDefinition(
         name = "list_activities",
-        description = "Recent workouts with compact stats and optional sport category filter. Use get_activity for one workout's detail.",
+        description = "Workouts, newest first, with compact stats and optional sport and distance filters. " +
+            "Covers only the last 30 days unless from is set (up to 366 days per call). To find a race or a " +
+            "run of a known length, set from and min_distance_km/max_distance_km. Use get_activity for one workout's detail.",
         parameters = schema(
             required = emptyList(),
             props = mapOf(
                 "from" to dateProp("First day (YYYY-MM-DD), default 30 days ago"),
                 "to" to dateProp("Last day (YYYY-MM-DD), default today"),
                 "type" to enumProp("Optional sport category", listOf("Run", "Ride", "Strength", "Walk"), null),
+                "min_distance_km" to JSONObject().apply {
+                    put("type", "number")
+                    put("description", "Only workouts at least this long, e.g. 20.5 for a half marathon")
+                },
+                "max_distance_km" to JSONObject().apply {
+                    put("type", "number")
+                    put("description", "Only workouts at most this long, e.g. 22.5 for a half marathon")
+                },
                 "limit" to JSONObject().apply {
                     put("type", "integer")
                     put("description", "Maximum rows, 1-50 (default 20)")
@@ -480,13 +490,21 @@ private class ListActivitiesTool(
         }
         val range = epochRange(from, to)
         val all = dataSource.workouts(scope, range.first, range.last, limit = 500, offset = 0)
-        val filtered = all.filter { category == null || categoryForSport(it.sport, it.subSport) == category }
+        val minKm = args.optDouble("min_distance_km").takeIf { it.isFinite() }
+        val maxKm = args.optDouble("max_distance_km").takeIf { it.isFinite() }
+        val filtered = all.filter {
+            val km = it.distanceMeters / 1000.0
+            (category == null || categoryForSport(it.sport, it.subSport) == category) &&
+                (minKm == null || km >= minKm) &&
+                (maxKm == null || km <= maxKm)
+        }
         val page = filtered.drop(offset).take(limit)
         val json = JSONObject().apply {
             put("from", from.toString())
             put("to", to.toString())
             put("type", category?.label ?: "All")
             put("totalMatching", filtered.size)
+            put("hasMore", offset + page.size < filtered.size)
             put(
                 "activities",
                 JSONArray().apply {
@@ -500,6 +518,7 @@ private class ListActivitiesTool(
                                 put("category", categoryForSport(workout.sport, workout.subSport).label)
                                 put("distanceKm", round1(workout.distanceMeters / 1000.0))
                                 put("durationMin", (workout.durationSeconds / 60.0).roundToInt())
+                                putTiming(workout.durationSeconds, workout.distanceMeters)
                                 put("avgHr", workout.avgHeartRate ?: JSONObject.NULL)
                                 put("maxHr", workout.maxHeartRate ?: JSONObject.NULL)
                                 put("calories", workout.calories ?: JSONObject.NULL)
@@ -1591,6 +1610,7 @@ private fun workoutDetailJson(
         put("category", categoryForSport(summary.sport, summary.subSport).label)
         put("distanceKm", round1(summary.distanceMeters / 1000.0))
         put("durationMin", (summary.durationSeconds / 60.0).roundToInt())
+        putTiming(summary.durationSeconds, summary.distanceMeters)
         put("elapsedMin", (summary.elapsedSeconds / 60.0).roundToInt())
         putNumber("avgHr", summary.avgHeartRate)
         putNumber("maxHr", summary.maxHeartRate)
@@ -1682,6 +1702,7 @@ private fun lapsJson(laps: List<LapInfo>, lapDynamics: List<LapDynamics>): JSONA
                     put("index", lap.index + 1)
                     put("distanceKm", round1(lap.distanceMeters / 1000.0))
                     put("durationMin", (lap.durationSeconds / 60.0).roundToInt())
+                    putTiming(lap.durationSeconds, lap.distanceMeters)
                     putNumber("avgHr", lap.avgHeartRate)
                     putNumber("cadenceSpm", dynamics?.cadenceSpm?.let(::round1))
                     putNumber("groundContactTimeMs", dynamics?.groundContactTimeMs?.let(::round1))
@@ -1691,6 +1712,15 @@ private fun lapsJson(laps: List<LapInfo>, lapDynamics: List<LapDynamics>): JSONA
             )
         }
     }
+
+/** Exact seconds and average pace: whole minutes are too coarse to compare races or laps. */
+private fun JSONObject.putTiming(durationSeconds: Double, distanceMeters: Double) {
+    put("durationSec", durationSeconds.roundToInt())
+    if (durationSeconds > 0 && distanceMeters >= 100) {
+        val pace = (durationSeconds / (distanceMeters / 1000.0)).roundToInt()
+        put("pacePerKm", String.format(Locale.US, "%d:%02d", pace / 60, pace % 60))
+    }
+}
 
 private fun JSONObject.putNumber(key: String, value: Number?) {
     if (value != null) put(key, value)

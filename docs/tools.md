@@ -21,7 +21,9 @@ locally against the app's Room data and returns compact JSON.
   most 168; daily summary at most 366 rows; chart series at most 5 activities ×
   120 points. The renderer accepts at most 3 charts per answer; the system
   prompt asks for at most 2.
-- **Chat turn:** the loop allows at most 4 rounds and 8 tool calls.
+- **Chat turn:** the loop allows at most 8 rounds and 12 tool calls. When either
+  runs out, the model gets one last request with `tool_choice: none` (then, if it
+  still returns no text, one without tools) so the turn ends with an answer.
 - **Time:** tool execution is local and fast; the HTTP call has its own
   timeouts. A tool failure is returned to the model as an error object.
 
@@ -55,9 +57,9 @@ HRV/Firstbeat fields the watch exposes. Returns `available: false` and a reason
 when no sleep/HRV rows exist for the range. It never infers sleep from activity
 or HR data.
 
-### `list_activities(from?, to?, type?, limit?, offset?)`
+### `list_activities(from?, to?, type?, min_distance_km?, max_distance_km?, limit?, offset?)`
 Compact workout rows: id, date, sport/category, distance, duration, HR,
-calories. `type` = Run/Ride/Strength/Walk. Max 50 rows. The sport mapping is
+calories, exact seconds and pace. `hasMore` flags further pages. `type` = Run/Ride/Strength/Walk. Max 50 rows. The sport mapping is
 documented in `coach/SportCategory.kt`; unsupported sports stay under All.
 
 ### `get_activity(id, max_heart_rate?, include_route?)`
