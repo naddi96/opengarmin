@@ -156,7 +156,7 @@ class SyncSessionController(
                         "connected" -> {
                             watchWorkDone = false
                             coordinator?.reset()
-                            pendingWorkoutSend?.let { pending ->
+                            pendingWorkoutSend?.takeUnless { syncFullScan }?.let { pending ->
                                 when (pending.kind) {
                                     UploadKind.WORKOUT -> coordinator?.enqueueWorkout(
                                         pending.id,
@@ -279,12 +279,7 @@ class SyncSessionController(
                 ui.log("WELLNESS file $type: ${decoded.name} (${decoded.length()} bytes)")
                 importer.importWellness(decoded, type, itemUid, onResult)
             },
-            legacyFullScan = syncFullScan,
-            legacyDirectoryFilter = if (syncFullScan) {
-                LegacySync.FILTER_NO_FILTER
-            } else {
-                LegacySync.FILTER_ONLY_NEW
-            },
+            auditOnly = { syncFullScan },
             onUpToDate = {
                 cancelWatchdog()
                 ui.activityProgress = null
@@ -409,7 +404,7 @@ class SyncSessionController(
         appVisible = true
         ui.log("APP onStart syncInProgress=$syncInProgress lease=${SyncGate.owner()}")
         if (syncInProgress) {
-            disconnectWhenSyncFinishes = false
+            disconnectWhenSyncFinishes = syncFullScan
             return
         }
         val backgroundRunning = SyncGate.owner() == SyncGate.OWNER_BACKGROUND
@@ -512,7 +507,7 @@ class SyncSessionController(
     fun disconnectWatch() {
         cancelWatchdog()
         pendingAudit = false
-        if (syncInProgress) {
+        if (syncInProgress && !syncFullScan) {
             val durationMs = (SystemClock.elapsedRealtime() - syncStartedAt).coerceAtLeast(0L)
             settings.recordSyncError(
                 "Sync stopped before it finished.",
@@ -538,7 +533,7 @@ class SyncSessionController(
         if (pendingWorkout != null) pendingWorkoutSend = pendingWorkout
         val c = client ?: return
         if (syncInProgress) {
-            if (fullScan || pendingAudit) {
+            if (fullScan) {
                 pendingAudit = true
                 ui.log("SYNC audit queued: waiting for the current sync to finish")
             } else {
@@ -549,14 +544,14 @@ class SyncSessionController(
             }
             return
         }
-        val effectiveFullScan = fullScan || pendingAudit
         if (!SyncGate.tryAcquire(SyncGate.OWNER_UI)) {
             val message = "A background sync is running. Try again when it finishes."
             ui.log(message)
             pendingWorkout?.let { markPendingUploadFailed(it, message) }
             return
         }
-        pendingAudit = false
+        // A queued audit keeps waiting when a normal sync or upload gets in first.
+        if (fullScan) pendingAudit = false
         if (!c.hasBluetoothAdapter()) {
             SyncGate.release(SyncGate.OWNER_UI)
             recordPermanentSetupError("Bluetooth LE is not available on this phone.", trigger)
@@ -587,11 +582,14 @@ class SyncSessionController(
         watchWorkDone = false
         ui.phase = SyncPhase.Connecting
         syncTrigger = trigger
-        syncFullScan = effectiveFullScan
-        ui.log("SYNC start trigger=$trigger fullScan=$effectiveFullScan")
+        syncFullScan = fullScan
+        ui.log("SYNC start trigger=$trigger fullScan=$fullScan")
         syncStartedAt = SystemClock.elapsedRealtime()
-        disconnectWhenSyncFinishes = false
-        settings.recordSyncStarted(trigger)
+        // The coordinator ignores new files during an audit, so do not leave the
+        // link open in that mode afterwards.
+        disconnectWhenSyncFinishes = fullScan
+        // An audit imports nothing, so it must not count as the last sync.
+        if (!fullScan) settings.recordSyncStarted(trigger)
         requestNotificationPermission()
         syncNotificationActive = true
         SyncNotifications.start(context)
@@ -719,7 +717,10 @@ class SyncSessionController(
         cancelWatchdog()
         val durationMs = (SystemClock.elapsedRealtime() - syncStartedAt).coerceAtLeast(0L)
         val importError = ui.importErrorThisSync
-        if (success && importError != null) {
+        if (success && syncFullScan) {
+            ui.phase = SyncPhase.UpToDate
+            finishSyncNotification("File check complete", "The file list is in the device log.")
+        } else if (success && importError != null) {
             val reason = "Sync finished, but importing an activity failed: $importError"
             settings.recordSyncError(
                 reason,
@@ -739,12 +740,20 @@ class SyncSessionController(
                 reason,
                 stalledBeforeCapabilities = coordinator?.stalledBeforeCapabilities() == true,
             )
-            settings.recordSyncError(
-                reason,
-                durationMs = durationMs,
-                trigger = syncTrigger,
-                kind = kind.storageKey,
-            )
+            if (syncFullScan) {
+                Diagnostics.record(
+                    area = Diagnostics.AREA_SYNC,
+                    code = "AUDIT_FAILED",
+                    message = reason,
+                )
+            } else {
+                settings.recordSyncError(
+                    reason,
+                    durationMs = durationMs,
+                    trigger = syncTrigger,
+                    kind = kind.storageKey,
+                )
+            }
             ui.phase = SyncPhase.Failed
             finishSyncNotification("Sync failed", reason)
         }

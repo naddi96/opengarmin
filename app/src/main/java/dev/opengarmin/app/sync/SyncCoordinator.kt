@@ -53,8 +53,12 @@ class SyncCoordinator(
         onWellnessFile(decoded, type, itemUid)
         onResult(true)
     },
-    private val legacyFullScan: Boolean = false,
-    private val legacyDirectoryFilter: Int = LegacySync.FILTER_ONLY_NEW,
+    /**
+     * True while the sync only lists the watch's files. Nothing is cut, pulled,
+     * uploaded or archived. Read on every use because one coordinator serves
+     * both normal syncs and audits.
+     */
+    private val auditOnly: () -> Boolean = { false },
     private val onUpToDate: () -> Unit,
     /** A failure in the legacy (pre-GDI) file-transfer path; user-facing. */
     private val onSyncError: (String) -> Unit = {},
@@ -419,7 +423,7 @@ class SyncCoordinator(
         // start a competing pull or cut while a legacy workout upload is in
         // flight.
         if (legacy != null || legacyUploadWindow) return
-        if (Gdi.isWellnessThresholdMet(smart)) {
+        if (Gdi.isWellnessThresholdMet(smart) && !auditOnly()) {
             // The watch uses this notification to say that a new wellness
             // file (often SLEEP_DATA after wake-up) is ready. Garmin Connect's
             // ConnectTransferService answers it with a fresh cut. Only asking
@@ -458,6 +462,7 @@ class SyncCoordinator(
                 "${gdxmlLookup.typeOf(it) ?: "unknown"}(${it.dataSize})"
             },
         )
+        if (auditOnly()) return
         val queuedKeys = wellnessQueue.mapNotNull { item ->
             val uid = item.uid?.hex() ?: return@mapNotNull null
             WellnessFileTypes.cacheKey(gdxmlLookup.typeOf(item), uid, item.transactionId)
@@ -564,7 +569,8 @@ class SyncCoordinator(
      */
     private fun startLegacySync() {
         if (legacy != null || done) return
-        if (workouts.hasPending) {
+        val audit = auditOnly()
+        if (workouts.hasPending && !audit) {
             if (!legacyUploadWindow) {
                 legacyUploadWindow = true
                 log("LEGACY: sending queued workout/PacePro upload before file transfer")
@@ -593,8 +599,8 @@ class SyncCoordinator(
                 reportUpToDate("SYNC up to date: legacy file transfer complete")
             },
             onError = onSyncError,
-            directoryFilter = legacyDirectoryFilter,
-            fullScan = legacyFullScan,
+            directoryFilter = if (audit) LegacySync.FILTER_NO_FILTER else LegacySync.FILTER_ONLY_NEW,
+            fullScan = audit,
         )
         legacy = sync
         sync.start()
@@ -648,7 +654,7 @@ class SyncCoordinator(
                 " (version=${it.version}, fileAccess=${it.hasFileAccess})"
             } ?: ""),
         )
-        if (workouts.hasPending) {
+        if (workouts.hasPending && !auditOnly()) {
             // A user asked to send a workout. Use the transfer slot for that
             // first; the normal activity/wellness sync resumes afterwards.
             workouts.onSessionReady()
@@ -693,6 +699,10 @@ class SyncCoordinator(
     }
 
     private fun sendCutWellnessThenList(priority: Int = 1) {
+        if (auditOnly()) {
+            requestList()
+            return
+        }
         cutResponseReceived = false
         log("GDI → CutWellnessFilesRequest priority=$priority")
         gdi.sendSmart(Gdi.cutWellnessFilesRequest(priority)) { response ->
@@ -873,7 +883,7 @@ class SyncCoordinator(
             "FILE LIST status=${list.status} session=${list.sessionId} " +
                 "nextTx=${list.nextTransactionId} items=${list.items.size}",
         )
-        if (list.items.size > 1) {
+        if (list.items.size > 1 || auditOnly()) {
             list.items.forEach { item ->
                 val dt = item.dataType
                 log(
@@ -1041,6 +1051,10 @@ class SyncCoordinator(
     )
 
     private fun processListItems(items: List<Gdi.ItemReference>) {
+        if (auditOnly()) {
+            reportUpToDate("SYNC audit: ${items.size} file(s) listed; nothing downloaded or archived")
+            return
+        }
         if (items.isEmpty()) {
             reportUpToDate("SYNC up to date: the watch directory is empty")
             return
