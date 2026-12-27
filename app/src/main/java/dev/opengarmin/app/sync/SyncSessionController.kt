@@ -54,6 +54,8 @@ class SyncSessionController(
     private var watchdog: Runnable? = null
     private var pendingWorkoutSend: PendingWorkoutSend? = null
     private var syncInProgress = false
+    /** The watch has nothing left to send; only local imports are still running. */
+    private var watchWorkDone = false
     private var syncTrigger = "manual"
     private var syncStartedAt = 0L
     private var syncFullScan = false
@@ -143,11 +145,16 @@ class SyncSessionController(
                         "connected" -> SyncPhase.Connected
                         "failed" -> SyncPhase.Failed
                         "reconnecting" -> SyncPhase.Reconnecting
-                        "disconnected" -> if (syncInProgress) SyncPhase.Failed else SyncPhase.Idle
+                        "disconnected" -> when {
+                            syncInProgress && watchWorkDone -> SyncPhase.Importing
+                            syncInProgress -> SyncPhase.Failed
+                            else -> SyncPhase.Idle
+                        }
                         else -> SyncPhase.Idle
                     }
                     when (s) {
                         "connected" -> {
+                            watchWorkDone = false
                             coordinator?.reset()
                             pendingWorkoutSend?.let { pending ->
                                 when (pending.kind) {
@@ -209,7 +216,11 @@ class SyncSessionController(
                         }
                         "disconnected" -> {
                             cancelWatchdog()
-                            if (syncInProgress) {
+                            if (syncInProgress && watchWorkDone) {
+                                // Every file is already on the phone; the
+                                // pending imports will close the sync.
+                                ui.log("watch disconnected while imports finish")
+                            } else if (syncInProgress) {
                                 finishSync(
                                     success = false,
                                     error = "Watch disconnected before the sync finished.",
@@ -250,7 +261,8 @@ class SyncSessionController(
             isItemKnown = isActivityKnown,
             isWellnessItemKnown = importer::isKnownWellnessUid,
             onFinished = { raw, decoded, itemUid ->
-                cancelWatchdog()
+                // More files may follow, so keep watching for a stall.
+                if (syncInProgress) armWatchdog()
                 ui.log(
                     "SYNC complete: raw=${raw.length()} decoded=${decoded.length()} (${decoded.name})",
                 )
@@ -276,9 +288,16 @@ class SyncSessionController(
             onUpToDate = {
                 cancelWatchdog()
                 ui.activityProgress = null
-                ui.phase = SyncPhase.UpToDate
-                ui.log("SYNC up to date: watch sync finished")
-                finishSync(success = true)
+                watchWorkDone = true
+                importer.whenImportsFinish {
+                    // A reconnect or a cancelled sync takes over from here.
+                    if (watchWorkDone) {
+                        watchWorkDone = false
+                        ui.phase = SyncPhase.UpToDate
+                        ui.log("SYNC up to date: watch sync finished")
+                        finishSync(success = true)
+                    }
+                }
             },
             onSyncError = { reason ->
                 cancelWatchdog()
@@ -503,6 +522,7 @@ class SyncSessionController(
             )
         }
         syncInProgress = false
+        watchWorkDone = false
         ui.activityProgress = null
         coordinator?.reset()
         client?.disconnect()
@@ -564,6 +584,7 @@ class SyncSessionController(
         ui.importedThisSync = 0
         ui.importErrorThisSync = null
         syncInProgress = true
+        watchWorkDone = false
         ui.phase = SyncPhase.Connecting
         syncTrigger = trigger
         syncFullScan = effectiveFullScan
@@ -691,6 +712,7 @@ class SyncSessionController(
             return
         }
         syncInProgress = false
+        watchWorkDone = false
         cancelWatchdog()
         val durationMs = (SystemClock.elapsedRealtime() - syncStartedAt).coerceAtLeast(0L)
         val importError = ui.importErrorThisSync

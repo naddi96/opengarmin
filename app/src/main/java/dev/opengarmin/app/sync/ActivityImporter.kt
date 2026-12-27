@@ -32,6 +32,8 @@ class ActivityImporter(
     private val scope: CoroutineScope,
     private val ui: SyncUiState,
 ) {
+    private val pendingImports = PendingImports(scope)
+
     @Volatile
     private var knownWellnessUids: Set<String> = emptySet()
 
@@ -75,13 +77,16 @@ class ActivityImporter(
             .getOrDefault(emptySet())
     }
 
+    /** Runs [action] once every file handed over by the watch sync is stored. */
+    fun whenImportsFinish(action: () -> Unit) = pendingImports.whenIdle(action)
+
     fun clearImportedLabel() {
         ui.lastImportedLabel = null
     }
 
     fun importFit(file: File, itemUid: String, onResult: ((Boolean) -> Unit)? = null) {
         ui.phase = SyncPhase.Importing
-        scope.launch {
+        val job = scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching { repository.importFit(file.name, file.readBytes(), itemUid) }
             }
@@ -120,6 +125,7 @@ class ActivityImporter(
                 onImportProgress?.invoke()
             }
         }
+        pendingImports.track(job)
     }
 
     fun importFitFromUri(uri: Uri) {
@@ -215,7 +221,7 @@ class ActivityImporter(
         itemUid: String,
         onResult: ((Boolean) -> Unit)? = null,
     ) {
-        scope.launch {
+        val job = scope.launch {
             val immutable = WellnessFileTypes.isImmutable(type)
             val result = withContext(Dispatchers.IO) {
                 val days = runCatching { repository.importWellness(file.readBytes()) }
@@ -252,6 +258,7 @@ class ActivityImporter(
                 onResult?.invoke(false)
             }
         }
+        pendingImports.track(job)
     }
 
     private fun importedLabel(entity: ActivityEntity): String = buildString {
