@@ -609,7 +609,10 @@ class SyncSessionController(
         // processed. Doing it here (rather than only when the Activity starts)
         // keeps the dedupe check independent of the activity Flow timing.
         scope.launch {
-            withContext(Dispatchers.IO) { importer.reloadKnownActivityUids() }
+            withContext(Dispatchers.IO) {
+                importer.reloadKnownActivityUids()
+                importer.reloadKnownWellnessUids()
+            }
             if (syncInProgress) c.connect(watch)
         }
     }

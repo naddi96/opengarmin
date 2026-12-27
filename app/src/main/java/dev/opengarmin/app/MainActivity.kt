@@ -194,15 +194,11 @@ class MainActivity : ComponentActivity() {
 
         observeDatabase()
         lifecycleScope.launch(Dispatchers.IO) {
-            var known = runCatching { repository.importedWellnessFileIds() }
-                .getOrDefault(emptySet())
-            importer.setKnownWellnessUids(known)
+            importer.reloadKnownWellnessUids()
             runCatching { importer.reloadKnownActivityUids() }
             runCatching { repository.backfillHrvFromSamples() }
             runCatching { repository.backfillWellnessFiles(filesDir) }
-            known = runCatching { repository.importedWellnessFileIds() }
-                .getOrDefault(known)
-            importer.setKnownWellnessUids(known)
+            importer.reloadKnownWellnessUids()
             runCatching { repository.backfillDerived(filesDir) }
             // A process death can leave an analysis queued/reading even though
             // WorkManager no longer has the job. Re-queue it, or surface an

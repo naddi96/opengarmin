@@ -21,6 +21,11 @@ object WellnessFileTypes {
     val pullable = setOf("FIT_TYPE_44", "FIT_TYPE_49", "FIT_TYPE_72")
     val immutable = setOf("FIT_TYPE_44", "FIT_TYPE_49", "FIT_TYPE_72")
 
+    /** Every type that carries health data, monitoring included. */
+    private val health = immutable + setOf("FIT_TYPE_29", "FIT_TYPE_32")
+
+    fun isHealth(type: String?): Boolean = type in health
+
     fun isPullable(type: String?): Boolean = type in pullable
 
     fun isImmutable(type: String?): Boolean = type in immutable
