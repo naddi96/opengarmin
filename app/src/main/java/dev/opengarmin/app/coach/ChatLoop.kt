@@ -28,8 +28,8 @@ class ChatLoop(
     private val biologicalSex: String? = null,
     private val restingHeartRate: Int? = null,
     private val trainingLimitations: String? = null,
-    private val maxRounds: Int = 4,
-    private val maxToolCalls: Int = 8,
+    private val maxRounds: Int = 8,
+    private val maxToolCalls: Int = 12,
     private val language: AppLanguage = AppLanguage.ENGLISH,
 ) {
     data class Result(
@@ -56,11 +56,27 @@ class ChatLoop(
         val evidence = linkedSetOf<String>()
         val charts = mutableListOf<ChartSpec>()
 
-        while (rounds < maxRounds) {
+        var askedToConclude = false
+
+        while (true) {
             rounds++
+            // Once the budget is spent the model must answer from what it already
+            // has; ending on a tool call would leave the user without a reply.
+            val finalRound = rounds >= maxRounds || toolCallsUsed >= maxToolCalls
+            if (finalRound && !askedToConclude) {
+                askedToConclude = true
+                conversation += LlmMessage("system", CONCLUDE_PROMPT)
+            }
             val toolDefinitions = if (usingTools) tools.definitions else emptyList()
             val round = try {
-                streamRound(client, model, conversation, toolDefinitions, onText)
+                streamRound(
+                    client = client,
+                    model = model,
+                    conversation = conversation,
+                    toolDefinitions = toolDefinitions,
+                    toolChoice = if (finalRound) "none" else "auto",
+                    onText = onText,
+                )
             } catch (e: LlmException) {
                 if (usingTools && (e.statusCode == 400 || e.statusCode == 404)) {
                     usingTools = false
@@ -78,7 +94,12 @@ class ChatLoop(
                 throw e
             }
 
-            if (round.calls.isEmpty()) {
+            if (finalRound && usingTools && round.text.isBlank()) {
+                // Some servers ignore tool_choice=none: retry with no tools offered.
+                usingTools = false
+                continue
+            }
+            if (round.calls.isEmpty() || finalRound) {
                 if (round.text.isBlank() && !round.gotAny) {
                     throw LlmException(LlmException.Kind.Malformed, "The provider returned an empty answer")
                 }
@@ -100,7 +121,6 @@ class ChatLoop(
             )
             onStatus(AppStrings.translate("Thinking…", language))
         }
-        return Result(conversation.lastOrNull { it.role == "assistant" }?.content.orEmpty(), evidence.toList(), charts.toList())
     }
 
     /** Builds the system/profile/limitation messages that precede the chat history. */
@@ -155,6 +175,7 @@ class ChatLoop(
         model: ModelConfig,
         conversation: List<LlmMessage>,
         toolDefinitions: List<LlmToolDefinition>,
+        toolChoice: String,
         onText: (String) -> Unit,
     ): StreamedRound {
         var accumulated = ""
@@ -166,6 +187,7 @@ class ChatLoop(
             tools = toolDefinitions,
             temperature = model.temperature,
             maxTokens = model.maxTokens,
+            toolChoice = toolChoice,
         ).collect { delta ->
             gotAny = true
             if (delta.text.isNotEmpty()) {
@@ -224,7 +246,7 @@ class ChatLoop(
             )
             onText("")
             val result = runCatching {
-                withTimeout(5_000) {
+                withTimeout(TOOL_TIMEOUT_MS) {
                     tools.execute(call.name, call.arguments, scope)
                 }
             }
@@ -274,4 +296,13 @@ class ChatLoop(
         var name: String? = null,
         val arguments: StringBuilder = StringBuilder(),
     )
+
+    private companion object {
+        /** Long workouts have thousands of raw records to load and parse. */
+        const val TOOL_TIMEOUT_MS = 20_000L
+
+        const val CONCLUDE_PROMPT =
+            "No more tool calls are available for this question. Answer the user now from the data " +
+                "already returned, and say plainly what is missing if it is not enough."
+    }
 }

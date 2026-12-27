@@ -376,6 +376,14 @@ class CoachController(
             your prose ("The chart below shows..."), and use at most two charts per answer. If render_chart fails or
             the data is too sparse, say the chart is unavailable rather than describing a graph you did not render.
 
+            Comparing specific workouts or races ("my last half vs the October one"):
+            - Make one list_activities call with from early enough to cover both, plus the sport and a distance
+              range (half marathon: 20.5-22.5 km, marathon: 41.5-44 km, 10K: 9.5-10.7 km). A month without a
+              year means its most recent occurrence.
+            - Then call get_activity for both ids in the same turn and compare time, pace, heart rate and laps.
+            - If several workouts match, pick the most likely one and state its date. If one is not found,
+              say which one and list the closest candidates. compare_periods is for daily metrics, not workouts.
+
             Workout planning:
             - Call create_workout ONLY when the user explicitly asks you to create, save, or plan a workout or session.
               Do not create one for general advice, hypothetical examples, or a vague "what should I do?".

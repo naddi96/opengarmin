@@ -96,8 +96,9 @@ class OpenAiClient(
         tools: List<LlmToolDefinition> = emptyList(),
         temperature: Double? = null,
         maxTokens: Int? = null,
+        toolChoice: String = "auto",
     ): Flow<LlmStreamDelta> = flow {
-        val body = requestBody(messages, tools, temperature, maxTokens, stream = true)
+        val body = requestBody(messages, tools, temperature, maxTokens, stream = true, toolChoice = toolChoice)
         val request = request(body, stream = true)
         var emitted = false
         executeWithRetry(request, canRetry = { !emitted }) { response ->
@@ -260,6 +261,7 @@ class OpenAiClient(
         temperature: Double?,
         maxTokens: Int?,
         stream: Boolean,
+        toolChoice: String = "auto",
     ): JSONObject {
         if (model.isBlank()) throw LlmException(LlmException.Kind.Unknown, "No model configured")
         val array = JSONArray()
@@ -321,7 +323,7 @@ class OpenAiClient(
                         }
                     },
                 )
-                put("tool_choice", "auto")
+                put("tool_choice", toolChoice)
             }
         }
     }
