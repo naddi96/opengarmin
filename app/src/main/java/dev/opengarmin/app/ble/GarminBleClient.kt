@@ -19,6 +19,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
+import java.text.Normalizer
 import dev.opengarmin.app.BuildConfig
 import dev.opengarmin.protocol.GarminSession
 import dev.opengarmin.protocol.Hex
@@ -109,7 +110,7 @@ class GarminBleClient(
         } ?: return null
         return bonded.firstOrNull { device ->
             val name = try { device.name } catch (e: SecurityException) { null } ?: return@firstOrNull false
-            GARMIN_NAMES.any { name.contains(it, ignoreCase = true) }
+            GARMIN_NAMES.any { matchesGarminName(name, it) }
         }
     }
 
@@ -336,5 +337,18 @@ class GarminBleClient(
         private val GARMIN_NAMES = listOf(
             "Forerunner", "Garmin", "Fenix", "Venu", "Instinct", "Epix", "Enduro", "Vivoactive", "Vivomove",
         )
+
+        /**
+         * Case- and accent-insensitive name match. Garmin stylises some
+         * products with diacritics — the vivoactive 4S bonds as "vívoactive 4S"
+         * — and a plain ignoreCase match misses those because í is not i.
+         */
+        private fun matchesGarminName(name: String, product: String): Boolean =
+            foldDiacritics(name).contains(foldDiacritics(product))
+
+        private fun foldDiacritics(s: String): String =
+            Normalizer.normalize(s, Normalizer.Form.NFD)
+                .replace(Regex("\\p{M}+"), "")
+                .lowercase()
     }
 }
