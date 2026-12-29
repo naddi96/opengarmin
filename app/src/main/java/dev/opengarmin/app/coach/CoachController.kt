@@ -31,7 +31,12 @@ data class CoachUiMessage(
     val evidence: List<String> = emptyList(),
     val charts: List<ChartSpec> = emptyList(),
     val status: MessageStatus = MessageStatus.Complete,
-)
+    /** Sent to the model with [text] but not shown in the chat. */
+    val context: String? = null,
+) {
+    /** The message as the model reads it. */
+    val modelText: String get() = if (context.isNullOrBlank()) text else "$text\n\n$context"
+}
 
 /**
  * Drives the coach chat: streaming, the tool loop, cancellation, evidence and
@@ -143,7 +148,20 @@ class CoachController(
         statusText = null
     }
 
-    fun send(text: String) {
+    /**
+     * Asks [text] in a new conversation, with hidden [context] for the model.
+     * Returns false, leaving the chat untouched, while another answer is
+     * streaming or no provider is configured.
+     */
+    fun askInNewChat(text: String, context: String): Boolean {
+        refreshProvider()
+        if (isStreaming || !providerConfigured || text.isBlank()) return false
+        startNewChat()
+        send(text, context)
+        return true
+    }
+
+    fun send(text: String, context: String? = null) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() || isStreaming) return
         val config = providerStore.load()
@@ -155,7 +173,7 @@ class CoachController(
         providerConfigured = true
         lastError = null
         draft = ""
-        messages.add(CoachUiMessage(nextId(), ChatRole.User, trimmed))
+        messages.add(CoachUiMessage(nextId(), ChatRole.User, trimmed, context = context))
         val assistantId = nextId()
         messages.add(CoachUiMessage(assistantId, ChatRole.Assistant, "", status = MessageStatus.Streaming))
         save()
@@ -195,7 +213,7 @@ class CoachController(
         val history = messages
             .filter { it.status == MessageStatus.Complete && it.id != assistantId }
             .takeLast(12)
-            .map { LlmMessage(if (it.role == ChatRole.User) "user" else "assistant", it.text) }
+            .map { LlmMessage(if (it.role == ChatRole.User) "user" else "assistant", it.modelText) }
         val loop = ChatLoop(
             tools = tools,
             systemPrompt = SYSTEM_PROMPT + "\n\n" + settings.appLanguage.coachLanguageInstruction(),

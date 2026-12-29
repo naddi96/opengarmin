@@ -440,6 +440,14 @@ interface ActivityDao {
     @Query("SELECT COUNT(*) FROM laps WHERE activityId = :activityId")
     suspend fun lapCount(activityId: Long): Int
 
+    /** The first GPS fix of each listed activity; activities without GPS are absent. */
+    @Query(
+        "SELECT activityId, latitude, longitude FROM records WHERE id IN (" +
+            "SELECT MIN(id) FROM records WHERE activityId IN (:activityIds) " +
+            "AND latitude IS NOT NULL AND longitude IS NOT NULL GROUP BY activityId)",
+    )
+    suspend fun startPoints(activityIds: List<Long>): List<ActivityStartPoint>
+
     @Query("SELECT COUNT(*) FROM records WHERE activityId = :activityId AND latitude IS NOT NULL")
     suspend fun coordCount(activityId: Long): Int
 
@@ -932,6 +940,9 @@ class ActivityRepository(private val database: () -> AppDatabase) {
         )
         return ActivityAnalysis.build(activity, records, laps, messages)
     }
+
+    suspend fun startPoints(activityIds: List<Long>): Map<Long, ActivityStartPoint> =
+        activityIds.chunked(500).flatMap { dao.startPoints(it) }.associateBy { it.activityId }
 
     suspend fun wellnessSamples(dayId: Long): List<WellnessSampleEntity> = dao.wellnessSamples(dayId)
 

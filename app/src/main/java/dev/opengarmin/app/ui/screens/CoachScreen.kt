@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AddComment
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.History
@@ -69,6 +70,7 @@ fun CoachScreen(
     dataSummary: String,
     onManage: () -> Unit,
     modifier: Modifier = Modifier,
+    onBack: (() -> Unit)? = null,
 ) {
     val providerConfigured = controller.providerConfigured
     var showHistory by remember { mutableStateOf(false) }
@@ -83,7 +85,15 @@ fun CoachScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(PulseSpacing.lg),
         ) {
-            CoachAvatar(size = 44)
+            if (onBack != null) {
+                IconButtonRound(
+                    icon = Icons.AutoMirrored.Outlined.ArrowBack,
+                    contentDescription = "Back",
+                    onClick = onBack,
+                )
+            } else {
+                CoachAvatar(size = 44)
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text("Coach", style = MaterialTheme.typography.headlineMedium, color = PulseColors.Text)
                 Text(

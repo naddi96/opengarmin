@@ -57,6 +57,17 @@ class ConversationCodecTest {
     }
 
     @Test
+    fun `hidden context survives storage and stays out of the title`() {
+        val message = CoachUiMessage(1L, ChatRole.User, "Which went better?", context = "activity id 7")
+        val decoded = ConversationCodec.decodeMessages(ConversationCodec.encodeMessages(listOf(message)))
+
+        assertEquals("activity id 7", decoded.single().context)
+        assertEquals("Which went better?\n\nactivity id 7", decoded.single().modelText)
+        assertEquals("Which went better?", ConversationCodec.titleFor(decoded))
+        assertEquals("Hi", CoachUiMessage(2L, ChatRole.User, "Hi").modelText)
+    }
+
+    @Test
     fun `infers a title from the first user message`() {
         val raw = """
             [{"id":"x","createdAt":1,"updatedAt":2,"messages":[

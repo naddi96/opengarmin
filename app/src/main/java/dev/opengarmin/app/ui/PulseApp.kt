@@ -24,6 +24,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -36,6 +37,7 @@ import dev.opengarmin.app.data.ActivityAnalysisEntity
 import dev.opengarmin.app.data.ActivityEntity
 import dev.opengarmin.app.data.ActivityExportFormat
 import dev.opengarmin.app.data.ActivityInsights
+import dev.opengarmin.app.data.ActivityStartPoint
 import dev.opengarmin.app.data.FitMessageEntity
 import dev.opengarmin.app.data.LapEntity
 import dev.opengarmin.app.data.PaceCourse
@@ -63,6 +65,7 @@ import dev.opengarmin.app.ui.components.PrimaryButton
 import dev.opengarmin.app.ui.components.PulseTab
 import dev.opengarmin.app.ui.components.PulseTabBar
 import dev.opengarmin.app.ui.screens.ActivitiesScreen
+import dev.opengarmin.app.ui.screens.ActivityCompareScreen
 import dev.opengarmin.app.ui.screens.ActivityDetailScreen
 import dev.opengarmin.app.ui.screens.CoachScreen
 import dev.opengarmin.app.ui.screens.DataExplorer
@@ -87,7 +90,7 @@ import java.util.Locale
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowBack
 
-private enum class AppRoute { Tabs, Trends, Detail, Plan, PacePlans, PacePro, PaceRun, Settings, Provider, Data, Log, HealthMetric, Diagnostics }
+private enum class AppRoute { Tabs, Trends, Detail, Plan, PacePlans, PacePro, PaceRun, Settings, Provider, Data, Log, HealthMetric, Diagnostics, Compare, CompareCoach }
 
 @Composable
 fun PulseApp(
@@ -133,6 +136,8 @@ fun PulseApp(
     onDisconnect: () -> Unit,
     onSelectActivity: (ActivityEntity) -> Unit,
     onClearSelection: () -> Unit,
+    loadActivityInsights: suspend (Long) -> ActivityInsights?,
+    loadStartPoints: suspend (List<Long>) -> Map<Long, ActivityStartPoint>,
     onExploreData: (ActivityEntity) -> Unit,
     onCloseData: () -> Unit,
     onExportActivity: (ActivityEntity, ActivityExportFormat, android.net.Uri) -> Unit,
@@ -166,6 +171,9 @@ fun PulseApp(
     var routeName by rememberSaveable { mutableStateOf(AppRoute.Tabs.name) }
     var detailId by rememberSaveable { mutableStateOf<Long?>(null) }
     var dataId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var compareId by rememberSaveable { mutableStateOf<Long?>(null) }
+    // Keeps the reference and section while the coach answer is open on top.
+    val compareState = rememberSaveableStateHolder()
     var healthMetricName by rememberSaveable { mutableStateOf(HealthMetric.BODY_BATTERY.name) }
     var healthReturnTabName by rememberSaveable { mutableStateOf(PulseTab.Health.name) }
     var paceRunPlan by remember { mutableStateOf<PacePlanEntity?>(null) }
@@ -230,6 +238,11 @@ fun PulseApp(
             AppRoute.Data -> {
                 onCloseData()
                 dataId = null
+                routeName = if (detailActivity != null) AppRoute.Detail.name else AppRoute.Tabs.name
+            }
+            AppRoute.CompareCoach -> routeName = AppRoute.Compare.name
+            AppRoute.Compare -> {
+                compareId = null
                 routeName = if (detailActivity != null) AppRoute.Detail.name else AppRoute.Tabs.name
             }
             AppRoute.Trends -> routeName = AppRoute.Tabs.name
@@ -456,6 +469,12 @@ fun PulseApp(
                             routeName = AppRoute.Data.name
                         },
                         onOpenSettings = { openSettings() },
+                        activities = activities,
+                        loadStartPoints = loadStartPoints,
+                        onCompare = { other ->
+                            compareId = other.id
+                            routeName = AppRoute.Compare.name
+                        },
                     )
                 } else {
                     EmptyState(
@@ -467,6 +486,51 @@ fun PulseApp(
                     )
                 }
             }
+            AppRoute.Compare -> {
+                val compareActivity = activities.firstOrNull { it.id == compareId }
+                if (detailActivity != null && compareActivity != null) {
+                    compareState.SaveableStateProvider("compare-${detailActivity.id}") {
+                        ActivityCompareScreen(
+                            first = detailActivity,
+                            second = compareActivity,
+                            activities = activities,
+                            maxHeartRate = settings.maxHeartRate,
+                            loadInsights = loadActivityInsights,
+                            loadStartPoints = loadStartPoints,
+                            coachConfigured = provider.isConfigured,
+                            coachBusy = coachController.isStreaming,
+                            onAskCoach = { question, context ->
+                                if (coachController.askInNewChat(question, context)) {
+                                    routeName = AppRoute.CompareCoach.name
+                                }
+                            },
+                            onSetUpCoach = { openProvider(AppRoute.Compare) },
+                            onChangeSecond = { compareId = it.id },
+                            onBack = {
+                                compareId = null
+                                routeName = AppRoute.Detail.name
+                            },
+                        )
+                    }
+                } else {
+                    EmptyState(
+                        title = tr("Activity unavailable"),
+                        message = tr("This activity is no longer in the local database."),
+                        actionLabel = tr("Back"),
+                        onAction = {
+                            compareId = null
+                            routeName = if (detailActivity != null) AppRoute.Detail.name else AppRoute.Tabs.name
+                        },
+                        modifier = Modifier.padding(PulseSpacing.xxl),
+                    )
+                }
+            }
+            AppRoute.CompareCoach -> CoachScreen(
+                controller = coachController,
+                dataSummary = "Reading steps, heart rate and workouts",
+                onManage = { openProvider(AppRoute.CompareCoach) },
+                onBack = { routeName = AppRoute.Compare.name },
+            )
             AppRoute.Settings -> SettingsScreen(
                 settings = settings,
                 provider = provider,

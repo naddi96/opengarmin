@@ -52,7 +52,7 @@ activity analysis, trends, planning, pacing, data inspection, and settings.
 | Activities | Activity detail | Activity charts |
 |:---:|:---:|:---:|
 | [![Activities list with weekly summary, filters and activity preview](docs/screenshots/activities.png)](docs/screenshots/activities.png) | [![Run activity detail with stats, GPS track and training effect](docs/screenshots/activity-detail.png)](docs/screenshots/activity-detail.png) | [![Activity charts for pace and speed](docs/screenshots/activity-charts.png)](docs/screenshots/activity-charts.png) |
-| **Activities** — weekly totals, sport filters, featured activity, heart-rate preview and zones. | **Activity detail** — Garmin-style Overview, Stats, Charts and Laps tabs, plus local FIT/GPX/TCX/CSV export. | **Charts** — pinch-zoom, pan and tap-to-inspect graphs for time or distance. |
+| **Activities** — weekly totals, sport filters, featured activity, heart-rate preview and zones. | **Activity detail** — Garmin-style Overview, Stats, Charts and Laps tabs, plus local FIT/GPX/TCX/CSV export and a side-by-side comparison with another workout. | **Charts** — pinch-zoom, pan and tap-to-inspect graphs for time or distance. |
 
 | Trends | Coach | Plan |
 |:---:|:---:|:---:|

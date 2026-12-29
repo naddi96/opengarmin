@@ -276,6 +276,12 @@ class MainActivity : ComponentActivity() {
                             selectedGps = null
                             exportStatus = null
                         },
+                        loadActivityInsights = { id ->
+                            withContext(Dispatchers.IO) { repository.activityInsights(id) }
+                        },
+                        loadStartPoints = { ids ->
+                            withContext(Dispatchers.IO) { repository.startPoints(ids) }
+                        },
                         onExploreData = { openDataExplorer(it) },
                         onCloseData = { closeDataExplorer() },
                         onExportActivity = { activity, format, uri -> exportActivity(activity, format, uri) },

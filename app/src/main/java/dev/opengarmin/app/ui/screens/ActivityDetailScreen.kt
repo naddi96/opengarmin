@@ -72,6 +72,7 @@ import dev.opengarmin.app.data.ActivityExport
 import dev.opengarmin.app.data.ActivityExportFormat
 import dev.opengarmin.app.data.ActivityInsights
 import dev.opengarmin.app.data.ActivitySample
+import dev.opengarmin.app.data.ActivityStartPoint
 import dev.opengarmin.app.data.ActivityZoneSet
 import dev.opengarmin.app.data.LapEntity
 import dev.opengarmin.app.data.LapInsights
@@ -133,8 +134,24 @@ fun ActivityDetailScreen(
     onBack: () -> Unit,
     onExploreData: () -> Unit,
     onOpenSettings: () -> Unit,
+    activities: List<ActivityEntity>,
+    loadStartPoints: suspend (List<Long>) -> Map<Long, ActivityStartPoint>,
+    onCompare: (ActivityEntity) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var comparePickerOpen by rememberSaveable(activity.id) { mutableStateOf(false) }
+    if (comparePickerOpen) {
+        ComparePickerSheet(
+            reference = activity,
+            activities = activities,
+            loadStartPoints = loadStartPoints,
+            onPick = {
+                comparePickerOpen = false
+                onCompare(it)
+            },
+            onDismiss = { comparePickerOpen = false },
+        )
+    }
     var section by rememberSaveable(activity.id) { mutableIntStateOf(SECTION_OVERVIEW) }
     val pagerState = rememberPagerState(initialPage = section) { SECTION_COUNT }
     val pageScrollStates = listOf(
@@ -225,6 +242,7 @@ fun ActivityDetailScreen(
                         onGenerateAnalysis = onGenerateAnalysis,
                         onExport = onExport,
                         onOpenSettings = onOpenSettings,
+                        onCompare = { comparePickerOpen = true },
                     )
                     SECTION_STATS -> ActivityStats(
                         activity = activity,
@@ -315,6 +333,7 @@ private fun ActivityOverview(
     onGenerateAnalysis: () -> Unit,
     onExport: (ActivityExportFormat, Uri) -> Unit,
     onOpenSettings: () -> Unit,
+    onCompare: () -> Unit,
 ) {
     var mapFullscreen by rememberSaveable(activity.id) { mutableStateOf(false) }
     val session = insights?.session
@@ -365,6 +384,8 @@ private fun ActivityOverview(
             }
         }
     }
+
+    CompareEntryCard(onClick = onCompare)
 
     ActivityAiAnalysisCard(
         analysis = analysis,
@@ -1514,7 +1535,7 @@ private fun buildActivityCharts(
     return charts
 }
 
-private fun downsample(points: List<ChartPoint>, maxPoints: Int): List<ChartPoint> {
+internal fun downsample(points: List<ChartPoint>, maxPoints: Int): List<ChartPoint> {
     if (points.size <= maxPoints) return points
     val bucketSize = ceil(points.size.toDouble() / (maxPoints / 2).coerceAtLeast(1)).toInt().coerceAtLeast(1)
     val output = ArrayList<ChartPoint>(maxPoints + 4)
@@ -1978,26 +1999,26 @@ private fun LapCell(
 // Formatting helpers
 // ---------------------------------------------------------------------------
 
-private fun formatSpeed(kmh: Double?): String =
+internal fun formatSpeed(kmh: Double?): String =
     if (kmh == null || !kmh.isFinite()) "—" else "%.1f km/h".format(kmh)
 
-private fun formatMeters(value: Double?): String {
+internal fun formatMeters(value: Double?): String {
     if (value == null || !value.isFinite()) return "—"
     val rounded = value.roundToInt()
     return if (rounded == 0) "0 m" else "$rounded m"
 }
 
-private fun formatPaceSeconds(seconds: Double?): String {
+internal fun formatPaceSeconds(seconds: Double?): String {
     if (seconds == null || !seconds.isFinite() || seconds <= 0.0) return "—"
     return "${formatPacePerKm(seconds.roundToInt())} /km"
 }
 
-private fun formatPaceAxis(seconds: Float): String {
+internal fun formatPaceAxis(seconds: Float): String {
     if (!seconds.isFinite() || seconds <= 0f) return "—"
     return formatPacePerKm(seconds.roundToInt())
 }
 
-private fun formatElapsedTick(seconds: Float): String {
+internal fun formatElapsedTick(seconds: Float): String {
     val total = seconds.toLong().coerceAtLeast(0L)
     return if (total >= 3600L) {
         "%d:%02d".format(total / 3600, (total % 3600) / 60)

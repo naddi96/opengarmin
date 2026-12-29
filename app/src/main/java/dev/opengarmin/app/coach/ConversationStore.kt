@@ -77,6 +77,7 @@ internal object ConversationCodec {
                     put("id", message.id)
                     put("role", message.role.name)
                     put("text", message.text)
+                    message.context?.let { put("context", it) }
                     put("status", message.status.name)
                     put(
                         "evidence",
@@ -118,6 +119,7 @@ internal object ConversationCodec {
                     id = item.optLong("id", i.toLong()),
                     role = role,
                     text = item.optString("text"),
+                    context = item.optString("context").takeIf { it.isNotBlank() },
                     evidence = evidence,
                     charts = charts,
                     status = if (storedStatus == MessageStatus.Streaming) {
